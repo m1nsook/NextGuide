@@ -1,0 +1,83 @@
+name: Verify M1 Arc documentation consumer
+
+on:
+  push:
+    branches: [ci/m1arc-consumer]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m1arc-consumer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  consumer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - name: Check out private NextGuide source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+      - name: Install and test NextGuide
+        run: |
+          bun install
+          bun run --cwd packages/nextguide test
+      - name: Pack tested NextGuide locally
+        run: |
+          mkdir -p "$RUNNER_TEMP/nextguide-pack"
+          npm pack ./packages/nextguide --ignore-scripts --pack-destination "$RUNNER_TEMP/nextguide-pack"
+          test -f "$RUNNER_TEMP/nextguide-pack/nextguide-0.0.1-alpha.2.tgz"
+      - name: Check out public M1 Arc documentation migration
+        uses: actions/checkout@v4
+        with:
+          repository: m1nsook/m1arc
+          ref: a4cf5f9e3e5b2e9cd8d9b81a58b3b46e5b6b5fec
+          path: .m1arc-consumer
+          persist-credentials: false
+      - name: Install exact packed package in an independent application
+        working-directory: .m1arc-consumer
+        run: |
+          cp "$RUNNER_TEMP/nextguide-pack/nextguide-0.0.1-alpha.2.tgz" nextguide-local.tgz
+          node --input-type=module -e 'import fs from "node:fs"; const p = JSON.parse(fs.readFileSync("package.json","utf8")); p.dependencies.nextguide="file:./nextguide-local.tgz"; fs.writeFileSync("package.json",JSON.stringify(p,null,2)+"\n");'
+          bun install
+          node --input-type=module -e 'import fs from "node:fs"; const p=JSON.parse(fs.readFileSync("node_modules/nextguide/package.json","utf8")); if(p.version!=="0.0.1-alpha.2" || !p.exports["./site/next"] || !p.exports["./site.css"]) throw Error("Wrong NextGuide package"); console.log("Verified NextGuide "+p.version)'
+      - name: Build and validate all M1 Arc Pages routes
+        working-directory: .m1arc-consumer
+        run: bun run check
+      - name: Upload private documentation preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: m1arc-nextguide-preview
+          path: .m1arc-consumer/out
+          retention-days: 7
+          include-hidden-files: true
+      - name: Upload tested private package and checksum
+        run: |
+          cd "$RUNNER_TEMP/nextguide-pack"
+          sha256sum nextguide-0.0.1-alpha.2.tgz > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nextguide-tested-package
+          path: ${{ runner.temp }}/nextguide-pack/
+          retention-days: 7
+      - name: Report npm authentication prerequisite without exposing secrets
+        env:
+          NPM_TOKEN_AVAILABLE: ${{ secrets.NPM_TOKEN != '' }}
+          NODE_AUTH_TOKEN_AVAILABLE: ${{ secrets.NODE_AUTH_TOKEN != '' }}
+        run: |
+          if [ "$NPM_TOKEN_AVAILABLE" = "true" ] || [ "$NODE_AUTH_TOKEN_AVAILABLE" = "true" ]; then
+            echo "An npm authentication secret is configured; publication is not enabled in this workflow."
+          else
+            echo "No NPM_TOKEN or NODE_AUTH_TOKEN secret found. Trusted publishing may be configured separately on npm."
+          fi

@@ -201,7 +201,7 @@ test("tampered archives and stale revisions never change installation state",()=
   }finally{f.cleanup()}
 })
 
-test("isolation rejects Developer Mode and symlink redirects to private state",()=>{
+test("isolation rejects Developer Mode",()=>{
   const base=mkdtempSync(join(tmpdir(),"nextguide-store-guard-"))
   const project=join(base,"project"), dataDir=join(base,"data")
   mkdirSync(project)
@@ -213,9 +213,25 @@ test("isolation rejects Developer Mode and symlink redirects to private state",(
     assert.throws(()=>createAccountAddonStore({
       project,dataDir,nextguideVersion:"1.0.0"
     }),/only supported in Account Mode/)
-    const config=join(project,"nextguide.config.json")
+  }finally{rmSync(base,{recursive:true,force:true})}
+})
+
+test("isolation rejects symlink redirects to private state",t=>{
+  const base=mkdtempSync(join(tmpdir(),"nextguide-store-link-"))
+  const project=join(base,"project"),dataDir=join(base,"data")
+  mkdirSync(project)
+  const config=join(project,"nextguide.config.json")
+  writeFileSync(config,JSON.stringify({mode:"developer",contentDir:"content/docs"}))
+  try{
+    createBootstrap(project,{dataDir})
     rmSync(config)
-    symlinkSync(join(dataDir,"state.json"),config)
+    try{symlinkSync(join(dataDir,"state.json"),config,"file")}
+    catch(error){
+      if(process.platform==="win32" && ["EPERM","EACCES"].includes(error.code)){
+        return t.skip("Windows does not permit creating file symlinks in this session")
+      }
+      throw error
+    }
     assert.throws(()=>createAccountAddonStore({
       project,dataDir,nextguideVersion:"1.0.0"
     }),/unsafe add-on file/)
