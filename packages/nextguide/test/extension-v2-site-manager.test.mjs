@@ -163,7 +163,11 @@ test("reviewed v2 packages are staged privately and NEVER executable",async()=>{
     const root=join(dirname(accountFile(f.project,f.dataDir)),"addons-v2")
     assert.equal(readdirSync(join(root,"blobs")).length,1)
     assert.ok(existsSync(join(root,"staged.json")))
-    assert.equal(lstatSync(join(root,"staged.json")).mode&0o777,0o600)
+    const journalStat=lstatSync(join(root,"staged.json"))
+    assert.ok(journalStat.isFile())
+    // Windows stat.mode does not represent NTFS ACLs; retain exact POSIX
+    // mode checking on platforms where chmod permissions are meaningful.
+    if(process.platform!=="win32") assert.equal(journalStat.mode&0o777,0o600)
     assert.equal(f.network.calls[0].rejectUnauthorized,true)
   }finally{f.cleanup()}
 })
@@ -286,16 +290,31 @@ test("Account Mode only; v1 journal never accepts v2; alpha compatibility blocks
   }finally{denied.cleanup()}
 })
 
-test("private journal refuses symlink replacement and survives interrupted revision conflict",async()=>{
+test("private journal survives interrupted revision conflict",async()=>{
   const f=fixture()
   try{
     const m=f.manager()
     await stage(m)
     await assert.rejects(stage(m),/changed|conflict|refresh/i)
+    assert.equal((await m.catalog()).installed.revision,1)
+  }finally{f.cleanup()}
+})
+
+test("private journal refuses symlink replacement",async t=>{
+  const f=fixture()
+  try{
+    const m=f.manager()
+    await stage(m)
     const path=join(dirname(accountFile(f.project,f.dataDir)),"addons-v2","staged.json")
     const backup=readFileSync(path)
     rmSync(path)
-    symlinkSync(join(f.project,"nextguide.config.json"),path)
+    try{symlinkSync(join(f.project,"nextguide.config.json"),path,"file")}
+    catch(error){
+      if(process.platform==="win32" && ["EPERM","EACCES"].includes(error.code)){
+        return t.skip("Windows does not permit creating file symlinks in this session")
+      }
+      throw error
+    }
     assert.throws(()=>m.revoke({id:"acme.storage",expectedRevision:1,consent:true}),
       /symlink|linked|damaged/i)
     rmSync(path)

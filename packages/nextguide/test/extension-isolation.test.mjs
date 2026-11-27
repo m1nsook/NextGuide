@@ -6,6 +6,9 @@ import { PassThrough } from "node:stream"
 import { createLinuxExtensionRunner } from "../lib/extension-isolation.mjs"
 import { createExtensionBroker } from "../dist/extensions/runtime.js"
 
+const linuxUnprivileged = process.platform === "linux" && typeof process.getuid === "function" && process.getuid() !== 0
+const linuxOnly = { skip: linuxUnprivileged ? false : "Requires an unprivileged Linux host" }
+
 const CODE = 'export async function activate({ request }) { await request("extension.info") }\n'
 const DIGEST = createHash("sha256").update(CODE).digest("hex")
 const MANIFEST = {
@@ -65,7 +68,7 @@ function host(child, additions = {}) {
   return { runner, launches, seen }
 }
 
-test("signed bytes, owner grants and explicit namespace arguments gate a runner", async () => {
+test("signed bytes, owner grants and explicit namespace arguments gate a runner", linuxOnly, async () => {
   const { child, written } = fakeProcess()
   const { runner, launches, seen } = host(child)
   const handle = await runner.start({ manifest: MANIFEST, code: CODE, artifactSha256: DIGEST })
@@ -97,7 +100,7 @@ test("signed bytes, owner grants and explicit namespace arguments gate a runner"
   assert.deepEqual(handle.contributions(), [])
 })
 
-test("wrong SHA-256 never opens broker session or starts process", async () => {
+test("wrong SHA-256 never opens broker session or starts process", linuxOnly, async () => {
   const { child } = fakeProcess()
   const { runner, launches, seen } = host(child)
   await assert.rejects(runner.start({ manifest: MANIFEST, code: CODE,
@@ -106,7 +109,7 @@ test("wrong SHA-256 never opens broker session or starts process", async () => {
   assert.equal(launches.length, 0)
 })
 
-test("startup times out and child is terminated, never treated as ready", async () => {
+test("startup times out and child is terminated, never treated as ready", linuxOnly, async () => {
   const { child } = fakeProcess({ autoReady: false })
   const { runner } = host(child, { startupMs: 100, lifetimeMs: 250 })
   await assert.rejects(runner.start({ manifest: MANIFEST, code: CODE,
@@ -114,7 +117,7 @@ test("startup times out and child is terminated, never treated as ready", async 
   assert.equal(child.killed, true)
 })
 
-test("invalid IPC and output floods terminate the process", async () => {
+test("invalid IPC and output floods terminate the process", linuxOnly, async () => {
   for (const bad of [
     "not json\n",
     JSON.stringify({ type: "call", id: "../escape", method: "extension.info" }) + "\n",
@@ -130,7 +133,7 @@ test("invalid IPC and output floods terminate the process", async () => {
   }
 })
 
-test("sandbox exit and unavailable binaries fail closed", async () => {
+test("sandbox exit and unavailable binaries fail closed", linuxOnly, async () => {
   const { child } = fakeProcess({ autoReady: false })
   const { runner } = host(child, { spawn() {
     queueMicrotask(() => child.emit("exit", 1))
@@ -143,4 +146,14 @@ test("sandbox exit and unavailable binaries fail closed", async () => {
   const unavailable = createLinuxExtensionRunner({ broker, bubblewrap: "/not-installed/bwrap" })
   await assert.rejects(unavailable.start({ manifest: MANIFEST, code: CODE,
     artifactSha256: DIGEST }), /Required trusted Linux sandbox binary/)
+})
+
+// On Windows, macOS and root Linux, the production runner must refuse to
+// launch anything. This is a positive security assertion, not a bypass.
+test("unsupported platforms and root Linux reject execution before broker or spawn", { skip: linuxUnprivileged ? "Unprivileged Linux host" : false }, async () => {
+  const { child } = fakeProcess()
+  const { runner, launches, seen } = host(child)
+  await assert.rejects(runner.start({ manifest: MANIFEST, code: CODE, artifactSha256: DIGEST }), { code: "SANDBOX_UNAVAILABLE" })
+  assert.equal(seen.length, 0)
+  assert.equal(launches.length, 0)
 })
